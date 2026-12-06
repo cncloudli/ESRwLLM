@@ -1,0 +1,24 @@
+{
+    "_": "Edit this file to configure translation settings.  Changes take effect on the next run.  API keys are configured in llm_config.json.",
+
+    "source_lang": "English",
+    "target_lang": "Chinese",
+    "target_lang_code": "CN",
+
+    "add_punctuation": false,
+    "allow_flexible_word_order": false,
+    "allow_simplify_wording": false,
+    "number_mode": "auto",
+    "space_between_cjk_and_latin": "auto",
+
+    "glossary": [
+    ],
+    "custom_system_prompt": null,
+    "cache_prompt": false,
+    "overflow_fix": true,
+    "drift_fix": false,
+    "detect_threshold": 0.15,
+    "max_merge_chars": null,
+    "max_merge_gap_seconds": null,
+    "merge_fix_preset": "strict"
+}
