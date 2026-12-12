@@ -117,6 +117,11 @@ python -m venv .venv
 # 激活
 .venv\Scripts\activate
 
+# 0) 先把 pip 升到最新：Python 3.10 自带的 pip 23.0.1 按系统本地编码（中文
+#    Windows 为 GBK）解码 requirements.txt，对非 ASCII 字符会直接报
+#    UnicodeDecodeError。requirements.txt 本身已保证纯 ASCII，升级只是双保险。
+python -m pip install -U pip
+
 # 1) 先装 CUDA 12.8 版 PyTorch（+cu128 不在 PyPI 上，必须指定官方索引）
 pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 torchvision==0.23.0+cu128 `
   --index-url https://download.pytorch.org/whl/cu128
@@ -139,6 +144,8 @@ $env:HTTP_PROXY  = "http://127.0.0.1:7890"
 ```
 
 `tools/download_models.py` 优先读 `ESRwLLM_HTTPS_PROXY` / `ESRwLLM_HTTP_PROXY`，没有则回落到上面的标准变量。YAMNet 的 hf-mirror 地址始终直连，只有它对应的官方 HuggingFace 回退源走代理；Silero、Wav2Vec2 与 NLTK 的下载遵循系统 `HTTP(S)_PROXY`。
+
+> nltk ≥ 3.10.3 默认**拒绝**任何经代理的下载（CWE-918，要求出口 IP 可 pin）。`tools/download_models.py` 在检测到代理时会给这次下载临时设置 `NLTK_ALLOW_PROXIED_URLOPEN=1`（下载结束即还原），所以上面配好代理后直接跑即可；如果是手工调 `nltk.download()`（例如在 Python 交互环境里），需要自己导出这个变量。
 
 ```powershell
 # 可选：仅覆盖项目脚本使用的代理
@@ -669,7 +676,15 @@ $env:PYTHONIOENCODING = "utf-8"
 
 ### `pip install` 卡在 `files.pythonhosted.org` 直到超时
 
-说明 `requirements.txt` 里仍带有 `--extra-index-url https://download.pytorch.org/whl/cu128`。请按 [Python 虚拟环境](#python-虚拟环境) 的两步安装：先用 `--index-url https://download.pytorch.org/whl/cu128` 单独装 PyTorch，再 `pip install -r requirements.txt`。
+`requirements.txt` 现在**故意不再包含**任何 PyTorch 索引。如果你把 `--extra-index-url https://download.pytorch.org/whl/cu128` 加回去，pip 会把两个索引的候选合并取最优版本，而 pytorch 索引同时列出 `sympy` / `networkx` / `typing_extensions` 等、链接指向 `files.pythonhosted.org`，在镜像网络上就会卡在这些不可达地址上超时。请按 [Python 虚拟环境](#python-虚拟环境) 的两步安装：先用 `--index-url https://download.pytorch.org/whl/cu128` 单独装 PyTorch，再 `pip install -r requirements.txt`。
+
+### 有 N 卡却仍在用 CPU 跑转写
+
+只执行 `pip install -r requirements.txt` 永远装不到 CUDA 版：`+cu128` 不在 PyPI 上，whisperx 只要求 `torch~=2.8.0`，pip 用纯 CPU 的 wheel 就能满足约束——不报警、不报错，静默跑在 CPU 上。`tools/env_check.py` 现在会识别这种情况（`torch.version.cuda is None` 而 `nvidia-smi -L` 能列出 GPU）并打印重装命令；按上面两步安装的第 1 步重装即可。
+
+### 装 requirements 时报 `UnicodeDecodeError: 'gbk' codec can't decode byte 0xNN`
+
+pip ≤ 23.x（含 Python 3.10 自带的 23.0.1）用**系统本地编码**而不是 UTF-8 解码 requirements 文件，注释里一个 em dash 就能让整个安装中断在中文 Windows 上。`requirements.txt` 因此保持严格纯 ASCII；同时按安装指南先执行 `python -m pip install -U pip`。
 
 ### 已设置代理，下载模型仍失败
 

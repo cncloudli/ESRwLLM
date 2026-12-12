@@ -116,6 +116,12 @@ python -m venv .venv
 # Activate
 .venv\Scripts\activate
 
+# 0) Upgrade pip first: the pip 23.0.1 bundled with Python 3.10 decodes
+#    requirements.txt with the system locale codec (GBK on a Chinese Windows)
+#    and aborts on any non-ASCII byte. The file is pure ASCII by now; this is
+#    belt and braces.
+python -m pip install -U pip
+
 # 1) Install the CUDA 12.8 build of PyTorch first (+cu128 is not on PyPI)
 pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 torchvision==0.23.0+cu128 `
   --index-url https://download.pytorch.org/whl/cu128
@@ -138,6 +144,8 @@ $env:HTTP_PROXY  = "http://127.0.0.1:7890"
 ```
 
 `download_models.py` prefers `ESRwLLM_HTTPS_PROXY` / `ESRwLLM_HTTP_PROXY`, then falls back to the standard variables above. The YAMNet hf-mirror URLs always go direct and only its official HuggingFace fallback uses the proxy; Silero, Wav2Vec2 and NLTK downloads follow the standard `HTTP(S)_PROXY` variables.
+
+> nltk ≥ 3.10.3 **refuses** every download that leaves through a proxy unless the operator declares the proxy trusted (CWE-918: the egress IP can no longer be pinned). `tools/download_models.py` sets `NLTK_ALLOW_PROXIED_URLOPEN=1` for the duration of its own download when a proxy is detected, then restores the old value — so the steps above just work. Calling `nltk.download()` yourself (e.g. in a REPL) still needs the variable exported.
 
 ```powershell
 # Optional project-specific override
@@ -670,7 +678,15 @@ $env:PYTHONIOENCODING = "utf-8"
 
 ### `pip install` hangs on `files.pythonhosted.org`
 
-`requirements.txt` still carries `--extra-index-url https://download.pytorch.org/whl/cu128`. Use the two-step install from [Python virtual environment](#python-virtual-environment): install PyTorch with `--index-url https://download.pytorch.org/whl/cu128` first, then `pip install -r requirements.txt`.
+`requirements.txt` deliberately contains no PyTorch index any more. If you re-add `--extra-index-url https://download.pytorch.org/whl/cu128`, pip merges candidates from both indexes and the pytorch index also lists `sympy` / `networkx` / `typing_extensions` pointing at `files.pythonhosted.org`, so a mirror-based install stalls on those unreachable links. Use the two-step install from [Python virtual environment](#python-virtual-environment) instead: install PyTorch with `--index-url https://download.pytorch.org/whl/cu128` first, then `pip install -r requirements.txt`.
+
+### Transcription runs on CPU although an NVIDIA GPU is installed
+
+`pip install -r requirements.txt` on its own never gets the CUDA build: `+cu128` does not exist on PyPI, whisperx only asks for `torch~=2.8.0`, and pip is happy to satisfy that with the CPU-only wheel — no warning, no error, silent CPU. `tools/env_check.py` now detects exactly this case (`torch.version.cuda is None` while `nvidia-smi -L` lists a GPU) and prints the reinstall command. The fix is step 1 of the two-step install above.
+
+### `UnicodeDecodeError: 'gbk' codec can't decode byte 0xNN` while installing requirements
+
+pip ≤ 23.x (including the 23.0.1 bundled with Python 3.10) decodes a requirements file with the **system locale** encoding instead of UTF-8, so a single em dash in a comment aborts the whole install on a Chinese Windows. `requirements.txt` is kept strictly ASCII for this reason; still run `python -m pip install -U pip` first, as the install guide says.
 
 ### The proxy is set but model downloads still fail
 

@@ -1,4 +1,10 @@
-# ESRwLLM — Python dependencies (PyPI only).
+# ESRwLLM - Python dependencies (PyPI only).
+#
+# This file is deliberately pure ASCII.  pip <= 23.x decodes a requirements file
+# with the system locale encoding (cp936 on a Chinese Windows) instead of UTF-8,
+# so a single em dash / en dash here aborts the install with:
+#   UnicodeDecodeError: 'gbk' codec can't decode byte 0x94 in position 12
+# Keep every comment and package line ASCII-only.
 #
 # PyTorch must be installed FIRST, from the CUDA 12.8 index (the +cu128 build
 # does not exist on PyPI):
@@ -11,12 +17,17 @@
 #
 #   pip install -r requirements.txt
 #
+# Installing only this file is not enough for GPU use: whisperx accepts the
+# plain "torch==2.8.0" from PyPI, and on Windows that wheel is CPU-only, so pip
+# succeeds silently and every run falls back to CPU.  tools/env_check.py warns
+# when it detects exactly that situation.
+#
 # Do NOT add "--extra-index-url https://download.pytorch.org/whl/cu128" to this
 # file: that index also lists sympy / networkx / typing_extensions whose links
 # point at files.pythonhosted.org, so a mirror-based install would stall on
 # them (pip merges candidates from every index and keeps the best version).
 #
-# Python: 3.10 is verified. 3.11–3.13 have wheels for every pinned package;
+# Python: 3.10 is verified. 3.11-3.13 have wheels for every pinned package;
 # 3.14 does not (torch 2.8.0+cu128 has no cp314 wheel yet).
 
 onnxruntime==1.23.2
