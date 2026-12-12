@@ -117,6 +117,20 @@ def download_wav2vec2() -> bool:
         return False
 
 
+def _nltk_sees_proxy() -> bool:
+    """True when urllib (and therefore nltk) would route a request via a proxy.
+
+    Checks the environment and, on Windows, the Internet Settings registry keys
+    -- ``getproxies()`` covers both, which matters because a machine can be
+    proxied purely by registry without any HTTP_PROXY set.
+    """
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return False
+    return bool(proxies.get("https") or proxies.get("http"))
+
+
 def download_nltk_data() -> bool:
     import nltk
 
@@ -143,6 +157,8 @@ def download_nltk_data() -> bool:
 
     print("Downloading NLTK punkt_tab ...")
     saved_path = list(nltk.data.path)
+    proxied = _nltk_sees_proxy()
+    saved_optin = os.environ.get("NLTK_ALLOW_PROXIED_URLOPEN")
     try:
         # Restrict the search path to the project directory: nltk.download()
         # calls os.path.realpath() on every entry of nltk.data.path, and a
@@ -150,8 +166,20 @@ def download_nltk_data() -> bool:
         # card reader) raises OSError [WinError 1005] before anything has been
         # downloaded.
         nltk.data.path[:] = [str(NLTK_DIR)]
-        nltk.download("punkt_tab", download_dir=str(NLTK_DIR), quiet=True)
-        nltk.download("punkt", download_dir=str(NLTK_DIR), quiet=True)
+        # nltk >= 3.10.3 refuses any fetch that leaves through a proxy
+        # (CWE-918) unless the operator asserts the proxy is trusted; on
+        # Windows urllib also picks up the registry proxy, so this fires even
+        # with HTTPS_PROXY unset.  Here the proxy is the user's own and the
+        # target is nltk's official index, so opt in for this download only.
+        if proxied:
+            os.environ["NLTK_ALLOW_PROXIED_URLOPEN"] = "1"
+        # raise_on_error turns nltk's silent ``return False`` into an exception
+        # that carries the real reason (without it the failure surfaces as a
+        # LookupError with an empty message and the user sees nothing).
+        nltk.download("punkt_tab", download_dir=str(NLTK_DIR), quiet=True,
+                      raise_on_error=True)
+        nltk.download("punkt", download_dir=str(NLTK_DIR), quiet=True,
+                      raise_on_error=True)
         # punkt_tab is what WhisperX alignment actually uses; punkt is kept for
         # older whisperx versions.  Explicit ``paths=`` keeps the check local.
         nltk.data.find("tokenizers/punkt_tab", paths=[str(NLTK_DIR)])
@@ -159,10 +187,21 @@ def download_nltk_data() -> bool:
         print("[OK] NLTK punkt_tab ready")
         return True
     except Exception as e:
-        print(f"[ERR] NLTK download failed: {e}")
+        reason = str(e).strip() or type(e).__name__
+        print(f"[ERR] NLTK download failed: {reason}")
+        if proxied or "proxied" in reason.lower() or "Security Violation" in reason:
+            print("      nltk refuses to download through a proxy unless it is")
+            print("      treated as trusted. Download punkt_tab manually, or run")
+            print("      with NLTK_ALLOW_PROXIED_URLOPEN=1.")
+        print("      Manual route: https://raw.githubusercontent.com/nltk/nltk_data/"
+              "gh-pages/packages/tokenizers/punkt_tab.zip")
         return False
     finally:
         nltk.data.path[:] = saved_path
+        if saved_optin is None:
+            os.environ.pop("NLTK_ALLOW_PROXIED_URLOPEN", None)
+        else:
+            os.environ["NLTK_ALLOW_PROXIED_URLOPEN"] = saved_optin
 
 
 def _find_proxy():

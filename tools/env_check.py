@@ -19,6 +19,41 @@ def check_ffmpeg():
         sys.exit(1)
 
 
+def _has_nvidia_gpu() -> bool:
+    """True when nvidia-smi can enumerate at least one GPU (driver installed)."""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "-L"], capture_output=True, text=True,
+            check=True, timeout=15,
+        )
+    except Exception:
+        return False
+    return "GPU" in (res.stdout or "")
+
+
+def _no_cuda_reason() -> str:
+    """Explain *why* no CUDA device is available, not just that it is not."""
+    base = torch.__version__.split("+")[0]
+    if torch.version.cuda is None:
+        if _has_nvidia_gpu():
+            return (
+                "CUDA not detected: this torch build has no CUDA support "
+                f"(torch {torch.__version__}, torch.version.cuda is None), i.e. "
+                "the CPU-only wheel was installed from PyPI. Reinstall it from "
+                "the CUDA index, e.g.\n"
+                f"       pip install torch=={base}+cu128 torchaudio=={base}+cu128 "
+                "torchvision --index-url https://download.pytorch.org/whl/cu128"
+            )
+        return "CUDA not detected (CPU-only torch build, no NVIDIA GPU found)"
+    if _has_nvidia_gpu():
+        return (
+            f"CUDA not detected: torch {torch.__version__} is built for CUDA "
+            f"{torch.version.cuda} and an NVIDIA GPU is present, but no usable "
+            "device was found - check the NVIDIA driver version"
+        )
+    return "CUDA not detected (no NVIDIA GPU found)"
+
+
 def check_cuda():
     """Verify CUDA GPU is available and usable (kernel-launch test).
 
@@ -37,5 +72,6 @@ def check_cuda():
             print("[WARN] Falling back to CPU (slower)")
             return False
     else:
-        print("[WARN] CUDA not detected, using CPU (slower)")
+        print(f"[WARN] {_no_cuda_reason()}")
+        print("[WARN] Falling back to CPU (slower)")
     return torch.cuda.is_available()
