@@ -16,7 +16,10 @@ from pathlib import Path
 from scripts.transcribe import transcribe_file, print_banner
 from scripts.translate import translate_file
 from tools.llm_call import BACKEND_CHOICES, load_api_config, api_key_for_backend
-from tools.config import get_app_dir
+from tools.config import get_app_dir, configure_stdio
+
+# UTF-8 stdout/stderr with errors="replace" — see tools/config.configure_stdio().
+configure_stdio()
 
 BASE_DIR = get_app_dir()
 

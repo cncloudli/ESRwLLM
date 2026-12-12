@@ -33,6 +33,13 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from tools.llm_call import (create_llm_call, load_api_config, BACKEND_CHOICES,
                             api_key_for_backend, strip_reasoning, get_min_tokens)
+from tools.config import configure_stdio
+
+# UTF-8 stdout/stderr with errors="replace": on a CP936 console a source cue
+# containing ñ / ø / đ / ẹ would otherwise raise UnicodeEncodeError while the
+# window is being logged, losing the whole translation (output is written once,
+# after every window has been processed).
+configure_stdio()
 
 # ── Base directories for config/data paths ──────────────────────────────────
 if getattr(sys, "frozen", False):
@@ -2282,7 +2289,7 @@ def build_parser():
                              "(default: accurate)")
     parser.add_argument("-transl_model", default=None,
                         help="Model name for the selected backend "
-                             "(e.g. deepseek-flash, gpt-6.1-sol, "
+                             "(e.g. deepseek-flash, gpt-6.1-terra, "
                              "qwen3.8-max, gemini-3.8-flash, "
                              "claude-opus-5-5; "
                              "default: per-backend default)")

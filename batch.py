@@ -19,7 +19,11 @@ import subprocess, sys, os
 from pathlib import Path
 
 from tools.llm_call import BACKEND_CHOICES
+from tools.config import configure_stdio
 from scripts.translate import _resolve_language_params
+
+# UTF-8 stdout/stderr with errors="replace" — see tools/config.configure_stdio().
+configure_stdio()
 
 
 if getattr(sys, "frozen", False):

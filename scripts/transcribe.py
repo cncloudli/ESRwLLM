@@ -18,7 +18,7 @@ Pipeline:
 Standalone usage:
   python transcribe.py -i input/test.mp4
   python transcribe.py -i input/test.mp4 -o output/test.srt
-  python transcribe.py -i input/test.mp4 -seg_backend openai -seg_model gpt-6.1-sol
+  python transcribe.py -i input/test.mp4 -seg_backend openai -seg_model gpt-6.1-terra
   python transcribe.py -i input/test.mp4 -gpu_layers 0 -no_cache
 """
 
@@ -34,7 +34,11 @@ if str(_PROJECT_ROOT) not in sys.path:
 # Proxy / GPU environment — must run before any model download
 # ══════════════════════════════════════════════════════════════════════════════
 import tools.config  # noqa: F401  (sets HTTP_PROXY, NO_PROXY, CUDA_VISIBLE_DEVICES, exposes helpers)
-from tools.config import get_app_dir, get_bundle_dir
+from tools.config import get_app_dir, get_bundle_dir, configure_stdio
+
+# UTF-8 stdout/stderr with errors="replace": a CP936 console cannot encode
+# ñ / ø / đ / emoji, and an unhandled UnicodeEncodeError would abort the run.
+configure_stdio()
 
 # ── Patch transformers for frozen env (MUST be before any whisperx/transformers import) ──
 import tools._patch_transformers  # noqa: F401
@@ -624,7 +628,7 @@ def transcribe_file(video_path=None, output_dir=None, output_stem=None,
                   f"survived the confidence filter")
 
         # ── Free Whisper model before loading alignment model ──
-        print("Freeing Whisper model from GPU...")
+        print(f"Freeing Whisper model from {'GPU' if device == 'cuda' else 'CPU'}...")
         del model
         if device == "cuda":
             torch.cuda.synchronize()
@@ -700,7 +704,7 @@ def transcribe_file(video_path=None, output_dir=None, output_stem=None,
             print(f"Cached: {words_cache_path} ({len(raw_words)} words)")
 
         # ── Free alignment model before LLM segmentation ──
-        print("Freeing alignment model from GPU...")
+        print(f"Freeing alignment model from {'GPU' if device == 'cuda' else 'CPU'}...")
         del align_model, align_metadata
         if device == "cuda":
             torch.cuda.synchronize()

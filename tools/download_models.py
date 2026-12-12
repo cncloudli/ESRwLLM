@@ -44,6 +44,14 @@ _YAMNET_FULL_URL = ("https://huggingface.co/niobures/YAMNet/resolve/main/"
 _YAMNET_FULL_SHA256 = "04e27fca08e7a3aea2630d1a63a51e6b437c803e0ff6e26399f80870ac251dda"
 _YAMNET_FULL_FILENAME = "yamnet.onnx"
 
+# Silero VAD source archive.  GitHub is commonly unreachable from restricted
+# networks, so public mirrors are tried first (direct) and the official archive
+# last (through the explicitly configured proxy).
+_SILERO_URL_OFFICIAL = "https://github.com/snakers4/silero-vad/archive/master.zip"
+_SILERO_URL_GHPROXY_NET = "https://ghproxy.net/" + _SILERO_URL_OFFICIAL
+_SILERO_URL_GHPROXY_COM = "https://gh-proxy.com/" + _SILERO_URL_OFFICIAL
+_SILERO_URL_GHFAST = "https://ghfast.top/" + _SILERO_URL_OFFICIAL
+
 
 def download_silero_vad() -> bool:
     target = TORCH_CACHE / "snakers4_silero-vad_master"
@@ -51,28 +59,33 @@ def download_silero_vad() -> bool:
         print(f"[SKIP] Silero VAD already cached at {target}")
         return True
 
-    url = "https://github.com/snakers4/silero-vad/archive/master.zip"
     zip_path = TORCH_CACHE / "silero-vad-master.zip"
-    print(f"Downloading Silero VAD ({url}) ...")
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            with open(zip_path, "wb") as f:
-                f.write(resp.read())
-        print(f"  Downloaded ({zip_path.stat().st_size / 1024:.0f} KB)")
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(TORCH_CACHE)
-        extracted = TORCH_CACHE / "silero-vad-master"
-        if extracted.exists():
-            if target.exists():
-                shutil.rmtree(target)
-            shutil.move(str(extracted), str(target))
-        zip_path.unlink()
-        print(f"[OK] Silero VAD → {target}")
-        return True
-    except Exception as e:
-        print(f"[ERR] Silero VAD download failed: {e}")
-        return False
+    for url, use_proxy in ((_SILERO_URL_GHPROXY_NET, False),
+                           (_SILERO_URL_GHPROXY_COM, False),
+                           (_SILERO_URL_GHFAST, False),
+                           (_SILERO_URL_OFFICIAL, True)):
+        host = url.split("/")[2]
+        print(f"Downloading Silero VAD ({host}, "
+              f"{'proxy' if use_proxy else 'direct'}) ...")
+        try:
+            _download_to(url, zip_path, proxy=use_proxy,
+                         desc="Silero VAD archive")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(TORCH_CACHE)
+            extracted = TORCH_CACHE / "silero-vad-master"
+            if extracted.exists():
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.move(str(extracted), str(target))
+            zip_path.unlink(missing_ok=True)
+            print(f"[OK] Silero VAD → {target}")
+            return True
+        except Exception as e:
+            print(f"  [{host}] failed: {e}")
+            zip_path.unlink(missing_ok=True)
+
+    print("[ERR] Silero VAD download failed")
+    return False
 
 
 def download_wav2vec2() -> bool:
@@ -107,26 +120,49 @@ def download_wav2vec2() -> bool:
 def download_nltk_data() -> bool:
     import nltk
 
-    # Clean broken downloads
-    punkt_zip = NLTK_DIR / "tokenizers" / "punkt.zip"
-    if punkt_zip.exists():
+    NLTK_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Only remove archives that are actually broken.  Deleting a healthy
+    # punkt.zip makes nltk report NOT_INSTALLED (its status check keys on the
+    # zip, not on the extracted directory) and re-download 13 MB every run.
+    for name in ("punkt.zip", "punkt_tab.zip"):
+        zp = NLTK_DIR / "tokenizers" / name
         try:
-            punkt_zip.unlink()
-        except PermissionError:
+            if zp.exists() and (zp.stat().st_size == 0 or not zipfile.is_zipfile(zp)):
+                zp.unlink()
+        except OSError:
             pass
 
+    # Already extracted → nothing to do.  Skipping nltk.download() also avoids
+    # fetching the package index, which is slow and noisy (nltk refuses
+    # proxied fetches) on restricted networks.
+    tokenizers_dir = NLTK_DIR / "tokenizers"
+    if (tokenizers_dir / "punkt").is_dir() and (tokenizers_dir / "punkt_tab").is_dir():
+        print(f"[SKIP] NLTK punkt/punkt_tab already extracted at {tokenizers_dir}")
+        return True
+
     print("Downloading NLTK punkt_tab ...")
+    saved_path = list(nltk.data.path)
     try:
-        nltk.data.path.insert(0, str(NLTK_DIR))
+        # Restrict the search path to the project directory: nltk.download()
+        # calls os.path.realpath() on every entry of nltk.data.path, and a
+        # default entry on an unreachable volume (e.g. an empty E:\nltk_data
+        # card reader) raises OSError [WinError 1005] before anything has been
+        # downloaded.
+        nltk.data.path[:] = [str(NLTK_DIR)]
         nltk.download("punkt_tab", download_dir=str(NLTK_DIR), quiet=True)
         nltk.download("punkt", download_dir=str(NLTK_DIR), quiet=True)
-        # Verify
-        nltk.data.find("tokenizers/punkt")
-        print("[OK] NLTK punkt ready")
+        # punkt_tab is what WhisperX alignment actually uses; punkt is kept for
+        # older whisperx versions.  Explicit ``paths=`` keeps the check local.
+        nltk.data.find("tokenizers/punkt_tab", paths=[str(NLTK_DIR)])
+        nltk.data.find("tokenizers/punkt", paths=[str(NLTK_DIR)])
+        print("[OK] NLTK punkt_tab ready")
         return True
     except Exception as e:
         print(f"[ERR] NLTK download failed: {e}")
         return False
+    finally:
+        nltk.data.path[:] = saved_path
 
 
 def _find_proxy():
@@ -160,19 +196,35 @@ def _openers():
 def _download_to(url, dest: Path, sha256=None, proxy=False, desc="model"):
     """Download ``url`` to ``dest``, optionally verifying sha256.
 
+    The payload is written to ``dest.part`` and renamed on success, so a failed
+    or truncated download never leaves a file that the ``dest.exists()`` skip
+    check would mistake for a complete one.
+
     Raises on failure (network error or checksum mismatch).
     """
     direct, proxied = _openers()
     opener = proxied if proxy else direct
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with opener.open(req, timeout=180) as resp:
-        data = resp.read()
-    if sha256:
-        actual = hashlib.sha256(data).hexdigest()
-        if actual != sha256:
-            raise RuntimeError(f"sha256 mismatch for {url}:\n  got {actual}\n  want {sha256}")
-    dest.write_bytes(data)
-    print(f"  {desc} → {dest} ({dest.stat().st_size / 1024 / 1024:.1f} MB, sha256 OK)")
+    tmp = dest.with_name(dest.name + ".part")
+    hasher = hashlib.sha256()
+    try:
+        with opener.open(req, timeout=180) as resp, open(tmp, "wb") as f:
+            while True:
+                chunk = resp.read(1 << 20)  # 1 MB
+                if not chunk:
+                    break
+                f.write(chunk)
+                hasher.update(chunk)
+        if sha256:
+            actual = hasher.hexdigest()
+            if actual != sha256:
+                raise RuntimeError(f"sha256 mismatch for {url}:\n  got {actual}\n  want {sha256}")
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    suffix = ", sha256 OK" if sha256 else ""
+    print(f"  {desc} → {dest} ({dest.stat().st_size / 1024 / 1024:.1f} MB{suffix})")
 
 
 def download_yamnet() -> bool:

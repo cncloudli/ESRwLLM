@@ -36,7 +36,7 @@ All-in-one subtitle generation tool integrating English transcription + subtitle
 | Module | Purpose |
 |--------|---------|
 | [tools/\_\_init\_\_.py](tools/__init__.py) | Package marker — module docstring only. |
-| [tools/config.py](tools/config.py) | **System configuration.** Extends `NO_PROXY` for PyTorch/HuggingFace CDNs plus `github.com` / `s3.amazonaws.com`, leaves the user's proxy settings untouched, and defaults `CUDA_VISIBLE_DEVICES` to `0` while respecting an existing value. Runs at import time, before any model download. |
+| [tools/config.py](tools/config.py) | **System configuration.** Adds `*.pytorch.org` / `*.huggingface.co` / `github.com` / `s3.amazonaws.com` to `NO_PROXY` only when the user has **no** proxy configured (or set `ESRwLLM_FORCE_DIRECT=1`); a configured `HTTP(S)_PROXY` is never bypassed. Defaults `CUDA_VISIBLE_DEVICES` to `0` while respecting an existing value. Also provides `configure_stdio()` — UTF-8 stdout/stderr with `errors="replace"` so `ñ`/`ø`/emoji cannot crash a CP936 console (called by every entry point). Runs at import time, before any model download. |
 | [tools/env_check.py](tools/env_check.py) | **Environment verification.** `check_ffmpeg()` — verifies FFmpeg is on PATH. `check_cuda()` — GPU detection + real kernel-launch test, returns `True`/`False`. |
 | [tools/llm_call.py](tools/llm_call.py) | **Unified LLM call layer.** `create_llm_call()` factory with three backend classes (`LLMCallLocal`, `LLMCallOpenAI`, `LLMCallAnthropic`). Shared by both segmentation and translation pipelines. Loads [llm_config.json](llm_config.json) at startup. |
 | [tools/music_detect.py](tools/music_detect.py) | **YAMNet music/speech analysis.** `YamNetScan` — one YAMNet pass over the waveform exposing high-confidence music regions (chunk boundaries), per-interval speech peaks, and raw frame scores (`frame_scores()`). `filter_hallucinations()` — Layer 2 confidence filter with two tiers: below `conf_hard` a segment is dropped unconditionally; between `conf_hard` and `conf_sus` it is dropped only when YAMNet sees no concurrent speech. |
@@ -75,6 +75,7 @@ All-in-one subtitle generation tool integrating English transcription + subtitle
 | Category | Examples | Install method |
 |----------|----------|---------------|
 | **System tools** | NVIDIA driver (≥ CUDA 12.8), FFmpeg, Python venv | Manual (one-time) |
+| **Python** | **3.10 (verified)**; 3.11–3.13 have wheels for every dependency; **do not use 3.14** (no cp314 wheel for torch 2.8.0+cu128) | Manual |
 | **llama.cpp binary** | `llama-server.exe` | Download zip → extract to `tools/llama/` (see variant notes below) |
 | **Pre-downloaded models** | faster-whisper-large-v3, Phi-4 GGUF | Manual download to `models/` |
 | **Auto-downloaded models** | Silero VAD, Wav2Vec2, NLTK, YAMNet | `python tools/download_models.py` |
@@ -110,13 +111,22 @@ Verify: `ffmpeg -version`
 ### Python Virtual Environment
 
 ```powershell
-# Create .venv (Python 3.10)
+# Create .venv (Python 3.10; 3.11–3.13 also work, 3.14 does not)
 python -m venv .venv
 # Activate
 .venv\Scripts\activate
-# Install dependencies
+
+# 1) Install the CUDA 12.8 build of PyTorch first (+cu128 is not on PyPI)
+pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 torchvision==0.23.0+cu128 `
+  --index-url https://download.pytorch.org/whl/cu128
+
+# 2) Then the rest (requirements.txt contains pure-PyPI packages only)
 pip install -r requirements.txt
+# CN mirror (optional, applies to step 2 only)
+pip install -r requirements.txt --index-url https://mirrors.aliyun.com/pypi/simple/
 ```
+
+> Do **not** put `--extra-index-url https://download.pytorch.org/whl/cu128` back into `requirements.txt`. pip merges candidates from every index and keeps the best version, and the pytorch index also lists sympy / networkx / typing_extensions pointing at `files.pythonhosted.org` — installing through a CN mirror then stalls on those unreachable links.
 
 ### Proxy (optional)
 
@@ -196,7 +206,7 @@ Downloads to `models/hub/` (Silero VAD, Wav2Vec2, NLTK) and `models/yamnet/` (YA
 |-------|------|---------|-------------|
 | **Silero VAD** | ~35 MB | whisperx (VAD) | Voice Activity Detection — finds speech segments in audio |
 | **Wav2Vec2 (base 960h)** | ~360 MB | WhisperX align | Phoneme-level word timestamp alignment |
-| **NLTK punkt_tab** | ~64 MB | WhisperX alignment (internal) | Sentence boundary detection for phoneme-level forced alignment |
+| **NLTK punkt + punkt_tab** | ~64 MB on disk (~17 MB download) | WhisperX alignment (internal) | Sentence boundary detection for phoneme-level forced alignment |
 | **YAMNet** | ~16 MB | music_detect (YAMNet scan) | Music-region detection + concurrent-speech evidence for the hallucination filter |
 
 **YAMNet (music detection):**
@@ -241,7 +251,7 @@ Both the **segmentation pipeline** (`scripts/transcribe.py`) and the **translati
 |---------|-----------|---------------|------|
 | `local` | llama-server subprocess | `phi-4` | — |
 | `deepseek` | Auto-detect: OpenAI `/chat/completions` **or** Anthropic Messages | `deepseek-flash` | `openai_api_key` |
-| `openai` | OpenAI-compatible | `gpt-6.1-sol` | `openai_api_key` |
+| `openai` | OpenAI-compatible | `gpt-6.1-terra` | `openai_api_key` |
 | `qwen` | OpenAI-compatible | `qwen3.8-max` | `openai_api_key` |
 | `gemini` | OpenAI-compatible | `gemini-3.8-flash` | `openai_api_key` |
 | `anthropic` | Anthropic Messages | `claude-opus-5-5` | `anthropic_api_key` |
@@ -302,7 +312,7 @@ On re-run loads a word-level JSON cache (`cache/<stem>_words.json`) to skip the 
 | *(positional)* | — | `python scripts/transcribe.py input/x.mp4` is equivalent to `-i input/x.mp4` |
 | `-o, --output <path>` | `output/<stem>.srt` | Output SRT file path |
 | `-seg_backend <name>` | `local` | Segmentation backend. See [1. LLM Backend & Shared Configuration](#1-llm-backend-shared-configuration) for available options. |
-| `-seg_model <name>` | per-backend | Model for segmentation (e.g. `phi-4`, `gpt-6.1-sol`; default per backend) |
+| `-seg_model <name>` | per-backend | Model for segmentation (e.g. `phi-4`, `gpt-6.1-terra`; default per backend) |
 | `-gpu_layers, -gpu-layers <N>` | auto-detect | Number of local LLM layers to offload to GPU (0 = CPU only) |
 | `-no_cache, -no-cache` | — | Disable word-level `.json` cache (caching is enabled by default) |
 | `-recover_vad_gaps` | `true` | Add decode windows where YAMNet hears speech outside every VAD window (`true` / `false`) |
@@ -353,7 +363,7 @@ python scripts/transcribe.py -i input/input.mp4 -o D:/output/lecture.srt
 python scripts/transcribe.py -i input/input.mp4 -gpu_layers 0
 
 # Use an online LLM for segmentation
-python scripts/transcribe.py -i input/input.mp4 -seg_backend openai -seg_model gpt-6.1-sol
+python scripts/transcribe.py -i input/input.mp4 -seg_backend openai -seg_model gpt-6.1-terra
 
 # No caching
 python scripts/transcribe.py -i input/input.mp4 -no_cache
@@ -405,7 +415,7 @@ python scripts/translate.py -i output/input.srt
 
 # Online backends
 python scripts/translate.py -i output/input.srt -transl_backend deepseek
-python scripts/translate.py -i output/input.srt -transl_backend openai -transl_model gpt-6.1-sol
+python scripts/translate.py -i output/input.srt -transl_backend openai -transl_model gpt-6.1-terra
 python scripts/translate.py -i output/input.srt -transl_backend anthropic -transl_model claude-opus-5-5
 
 # Translate to Japanese using DeepSeek (flexible mode)
@@ -477,7 +487,7 @@ python main.py -i input/input.mp4 -translate true -transl_backend deepseek -mode
 python main.py -transcribe false -translate true -i output/lecture.srt
 
 # Different models for segmentation vs translation
-python main.py -i input/input.mp4 -translate true -seg_backend local -seg_model phi-4 -transl_backend openai -transl_model gpt-6.1-sol
+python main.py -i input/input.mp4 -translate true -seg_backend local -seg_model phi-4 -transl_backend openai -transl_model gpt-6.1-terra
 ```
 
 ---
@@ -548,7 +558,7 @@ python batch.py -translate true -transl_backend deepseek -transl_model deepseek-
 python batch.py -transcribe false -translate true -i D:/subtitles/ -o D:/subtitles_translated/ -ext .srt -transl_backend deepseek
 
 # Online segmentation + local translation (not recommended)
-python batch.py -seg_backend openai -seg_model gpt-6.1-sol -translate true
+python batch.py -seg_backend openai -seg_model gpt-6.1-terra -translate true
 ```
 
 ## Supported input formats
@@ -644,6 +654,31 @@ pyinstaller packaging.spec
 ```
 
 `models/hub/` (Silero VAD, Wav2Vec2, NLTK) and `models/yamnet/yamnet.onnx` are bundled; the Whisper ASR model is copied next to the executables. `llm_config.json`, `translate_config.json`, `input/`, `output/` and `cache/` stay next to the `.exe` so users can edit them.
+
+---
+
+## FAQ
+
+### `UnicodeEncodeError: 'gbk' codec can't encode ...` on a Chinese Windows console
+
+Every entry point (`main.py` / `batch.py` / `scripts/transcribe.py` / `scripts/translate.py`) calls `configure_stdio()` from `tools/config.py`, which switches stdout/stderr to UTF-8 with `errors="replace"`, so this should no longer abort a run. If you call the project from another script, fall back to:
+
+```powershell
+chcp 65001
+$env:PYTHONIOENCODING = "utf-8"
+```
+
+### `pip install` hangs on `files.pythonhosted.org`
+
+`requirements.txt` still carries `--extra-index-url https://download.pytorch.org/whl/cu128`. Use the two-step install from [Python virtual environment](#python-virtual-environment): install PyTorch with `--index-url https://download.pytorch.org/whl/cu128` first, then `pip install -r requirements.txt`.
+
+### The proxy is set but model downloads still fail
+
+`tools/config.py` only adds `github.com` / `huggingface.co` / `pytorch.org` to `NO_PROXY` when no proxy is configured. Set `$env:ESRwLLM_FORCE_DIRECT = "1"` to force direct connections; otherwise check whether another tool already wrote those hosts into `NO_PROXY`.
+
+### `python tools/download_models.py` reports `3 / 4 models ready`
+
+NLTK download and verification are now confined to `models/hub/nltk_data` (no more scanning `C:\nltk_data`, `D:\nltk_data`, `E:\nltk_data`), and a healthy `punkt.zip` is no longer deleted and re-downloaded. When offline with the data already extracted, the script keeps what is there and reports success.
 
 ---
 

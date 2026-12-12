@@ -37,7 +37,7 @@
 | 模块 | 用途                                                                                                                                      |
 |------|-----------------------------------------------------------------------------------------------------------------------------------------|
 | [tools/\_\_init\_\_.py](tools/__init__.py) | 包标记——仅含模块文档字符串。                                                                                                                         |
-| [tools/config.py](tools/config.py) | **系统配置。** 扩展 `NO_PROXY`（PyTorch/HuggingFace CDN 直连，并含 `github.com` / `s3.amazonaws.com`），不改动用户已有的代理设置；`CUDA_VISIBLE_DEVICES` 缺省为 `0`，但尊重已有值。在导入时执行，早于任何模型下载。 |
+| [tools/config.py](tools/config.py) | **系统配置。** 仅当用户**未**配置代理（或设了 `ESRwLLM_FORCE_DIRECT=1`）时，才把 `*.pytorch.org` / `*.huggingface.co` / `github.com` / `s3.amazonaws.com` 追加进 `NO_PROXY`；已配置的 `HTTP(S)_PROXY` 不会被绕过。`CUDA_VISIBLE_DEVICES` 缺省为 `0`，但尊重已有值。另提供 `configure_stdio()`：把 stdout/stderr 设为 UTF-8 + `errors="replace"`，避免中文控制台因 `ñ`/`ø`/emoji 崩溃（各入口脚本已在启动时调用）。在导入时执行，早于任何模型下载。 |
 | [tools/env_check.py](tools/env_check.py) | **环境验证。** `check_ffmpeg()` — 验证 FFmpeg 是否在 PATH 中。`check_cuda()` — GPU 检测 + 实际内核启动测试，返回 `True`/`False`。                                 |
 | [tools/llm_call.py](tools/llm_call.py) | **统一 LLM 调用层。** `create_llm_call()` 工厂含三种后端类（`LLMCallLocal`、`LLMCallOpenAI`、`LLMCallAnthropic`）。切分流水线和翻译引擎共用。启动时加载 [llm_config.json](llm_config.json)。 |
 | [tools/music_detect.py](tools/music_detect.py) | **YAMNet 音乐/语音分析。** `YamNetScan` — 对波形执行一次 YAMNet 扫描，输出高置信度音乐区域（切块边界）、区间语音峰值与原始帧得分（`frame_scores()`）。`filter_hallucinations()` — 第二层置信度过滤，分两级：低于 `conf_hard` 无条件丢弃；介于 `conf_hard` 与 `conf_sus` 之间时，仅当检测不到并发语音才丢弃。 |
@@ -76,6 +76,7 @@
 | 类别 | 示例 | 安装方式 |
 |----------|----------|---------------|
 | **系统工具** | NVIDIA 驱动（≥ CUDA 12.8）、FFmpeg、Python venv | 手动（一次性） |
+| **Python** | **3.10（已验证）**；3.11–3.13 有全部依赖的 wheel；**3.14 不要用**（torch 2.8.0+cu128 无 cp314 wheel） | 手动安装 |
 | **llama.cpp 二进制** | `llama-server.exe` | 下载 zip → 解压到 `tools/llama/`（参见下方变体说明） |
 | **预下载模型** | faster-whisper-large-v3、Phi-4 GGUF | 手动下载到 `models/` |
 | **自动下载模型** | Silero VAD、Wav2Vec2、NLTK、YAMNet | `python tools/download_models.py` |
@@ -111,15 +112,22 @@ winget install Gyan.FFmpeg
 ### Python 虚拟环境
 
 ```powershell
-# 创建 .venv（Python 3.10）
+# 创建 .venv（Python 3.10；3.11–3.13 亦可，3.14 不要用）
 python -m venv .venv
 # 激活
 .venv\Scripts\activate
-# 安装依赖
+
+# 1) 先装 CUDA 12.8 版 PyTorch（+cu128 不在 PyPI 上，必须指定官方索引）
+pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 torchvision==0.23.0+cu128 `
+  --index-url https://download.pytorch.org/whl/cu128
+
+# 2) 再装其余依赖（requirements.txt 里只有纯 PyPI 包）
 pip install -r requirements.txt
-# 国内镜像（可选）
+# 国内镜像（可选，只作用于第 2 步）
 pip install -r requirements.txt --index-url https://mirrors.aliyun.com/pypi/simple/
 ```
+
+> **不要**在 `requirements.txt` 里保留 `--extra-index-url https://download.pytorch.org/whl/cu128`。pip 会把主索引与附加索引的候选合并取最优版本，而 pytorch 索引同时列出 sympy / networkx / typing_extensions 等纯 PyPI 包（链接指向 `files.pythonhosted.org`）；配合国内镜像安装时，这些包会被解析到不可达的 pythonhosted 地址并卡到超时。
 
 ### 代理设置（可选）
 
@@ -198,7 +206,7 @@ python tools/download_models.py
 |-------|------|---------|-------------|
 | **Silero VAD** | ~35 MB | whisperx（VAD） | 语音活动检测——在音频中定位语音片段 |
 | **Wav2Vec2（base 960h）** | ~360 MB | WhisperX 对齐 | 音素级词时间戳对齐 |
-| **NLTK punkt_tab** | ~64 MB | WhisperX 对齐（内部） | 句子边界检测，用于音素级强制对齐 |
+| **NLTK punkt + punkt_tab** | ~64 MB（解压后；下载 ≈ 17 MB） | WhisperX 对齐（内部） | 句子边界检测，用于音素级强制对齐 |
 | **YAMNet** | ~16 MB | music_detect（YAMNet 扫描） | 音乐区域检测 + 幻觉过滤所需的并发语音证据 |
 
 **YAMNet（音乐检测）：**
@@ -243,7 +251,7 @@ python batch.py -translate true
 |------|----------|---------|---------|
 | `local` | llama-server 子进程 | `phi-4` | — |
 | `deepseek` | 自动检测：OpenAI `/chat/completions` **或** Anthropic Messages | `deepseek-flash` | `openai_api_key` |
-| `openai` | OpenAI 兼容 | `gpt-6.1-sol` | `openai_api_key` |
+| `openai` | OpenAI 兼容 | `gpt-6.1-terra` | `openai_api_key` |
 | `qwen` | OpenAI 兼容 | `qwen3.8-max` | `openai_api_key` |
 | `gemini` | OpenAI 兼容 | `gemini-3.8-flash` | `openai_api_key` |
 | `anthropic` | Anthropic Messages | `claude-opus-5-5` | `anthropic_api_key` |
@@ -304,7 +312,7 @@ python scripts/transcribe.py -i <输入文件> [选项]
 | *（位置参数）* | — | `python scripts/transcribe.py input/x.mp4` 等价于 `-i input/x.mp4` |
 | `-o, --output <path>` | `output/<stem>.srt` | 输出 SRT 文件路径                                         |
 | `-seg_backend <name>` | `local` | 切分后端。可选项见 [1. LLM 后端与共享配置](#1-llm-后端与共享配置)。         |
-| `-seg_model <name>` | 各后端默认 | 切分用模型（如 `phi-4`、`gpt-6.1-sol`；默认取决于后端）             |
+| `-seg_model <name>` | 各后端默认 | 切分用模型（如 `phi-4`、`gpt-6.1-terra`；默认取决于后端）             |
 | `-gpu_layers, -gpu-layers <N>` | 自动检测 | 本地 LLM 使用的 GPU 层数（0 = 仅 CPU）                        |
 | `-no_cache, -no-cache` | — | 禁用词级 `.json` 缓存（默认启用缓存） |
 | `-recover_vad_gaps` | `true` | VAD 漏区补窗：在 YAMNet 听到语音、但 VAD 窗口未覆盖处追加解码窗口（`true` / `false`） |
@@ -355,7 +363,7 @@ python scripts/transcribe.py -i input/input.mp4 -o D:/output/lecture.srt
 python scripts/transcribe.py -i input/input.mp4 -gpu_layers 0
 
 # 使用在线 LLM 切分
-python scripts/transcribe.py -i input/input.mp4 -seg_backend openai -seg_model gpt-6.1-sol
+python scripts/transcribe.py -i input/input.mp4 -seg_backend openai -seg_model gpt-6.1-terra
 
 # 不使用缓存
 python scripts/transcribe.py -i input/input.mp4 -no_cache
@@ -407,7 +415,7 @@ python scripts/translate.py -i output/input.srt
 
 # 在线后端
 python scripts/translate.py -i output/input.srt -transl_backend deepseek
-python scripts/translate.py -i output/input.srt -transl_backend openai -transl_model gpt-6.1-sol
+python scripts/translate.py -i output/input.srt -transl_backend openai -transl_model gpt-6.1-terra
 python scripts/translate.py -i output/input.srt -transl_backend anthropic -transl_model claude-opus-5-5
 
 # 使用 DeepSeek（flexible 模式）翻译为日语
@@ -479,7 +487,7 @@ python main.py -i input/input.mp4 -translate true -transl_backend deepseek -mode
 python main.py -transcribe false -translate true -i output/lecture.srt
 
 # 切分和翻译使用不同模型
-python main.py -i input/input.mp4 -translate true -seg_backend local -seg_model phi-4 -transl_backend openai -transl_model gpt-6.1-sol
+python main.py -i input/input.mp4 -translate true -seg_backend local -seg_model phi-4 -transl_backend openai -transl_model gpt-6.1-terra
 ```
 
 ---
@@ -549,7 +557,7 @@ python batch.py -translate true -transl_backend deepseek -transl_model deepseek-
 python batch.py -transcribe false -translate true -i D:/subtitles/ -o D:/subtitles_translated/ -ext .srt -transl_backend deepseek
 
 # 在线切分 + 本地翻译（不建议）
-python batch.py -seg_backend openai -seg_model gpt-6.1-sol -translate true
+python batch.py -seg_backend openai -seg_model gpt-6.1-terra -translate true
 ```
 
 ## 支持的输入格式
@@ -645,6 +653,31 @@ pyinstaller packaging.spec
 ```
 
 `models/hub/`（Silero VAD、Wav2Vec2、NLTK）与 `models/yamnet/yamnet.onnx` 会被打包；Whisper ASR 模型会复制到可执行文件旁。`llm_config.json`、`translate_config.json`、`input/`、`output/`、`cache/` 保留在 `.exe` 旁，便于用户编辑。
+
+---
+
+## 常见问题
+
+### 中文 Windows 控制台报 `UnicodeEncodeError: 'gbk' codec can't encode ...`
+
+各入口（`main.py` / `batch.py` / `scripts/transcribe.py` / `scripts/translate.py`）启动时都会调用 `tools/config.py` 的 `configure_stdio()`，把 stdout/stderr 设为 UTF-8 + `errors="replace"`，正常不会再崩溃。若是从其他脚本调用本项目、或想手动兜底：
+
+```powershell
+chcp 65001
+$env:PYTHONIOENCODING = "utf-8"
+```
+
+### `pip install` 卡在 `files.pythonhosted.org` 直到超时
+
+说明 `requirements.txt` 里仍带有 `--extra-index-url https://download.pytorch.org/whl/cu128`。请按 [Python 虚拟环境](#python-虚拟环境) 的两步安装：先用 `--index-url https://download.pytorch.org/whl/cu128` 单独装 PyTorch，再 `pip install -r requirements.txt`。
+
+### 已设置代理，下载模型仍失败
+
+`tools/config.py` 只在**未配置代理**时才把 `github.com` / `huggingface.co` / `pytorch.org` 排除出代理；如果你确实希望这些域名强制直连，设 `$env:ESRwLLM_FORCE_DIRECT = "1"`。反之若代理可用但某些域名被绕过，检查 `NO_PROXY` 是否被其他工具写入。
+
+### `python tools/download_models.py` 报 `3 / 4 models ready`
+
+NLTK 的下载与校验现在只在 `models/hub/nltk_data` 内进行，不再遍历 `C:\nltk_data`、`D:\nltk_data`、`E:\nltk_data` 等默认路径，也不再把可用的 `punkt.zip` 删掉重下。离线且数据已解压时，脚本会保留现有数据并判为成功。
 
 ---
 

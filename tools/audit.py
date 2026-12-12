@@ -230,4 +230,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # UTF-8 stdout with errors="replace" — the JSON report embeds the file path.
+    from tools.config import configure_stdio
+    configure_stdio()
     sys.exit(main())
