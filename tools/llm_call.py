@@ -85,8 +85,8 @@ def _load_llm_config():
         backends = {
             "deepseek":  {"base_url": "https://api.deepseek.com",
                            "default_model": "deepseek-flash"},
-            "openai":    {"base_url": "https://api.openai.com",
-                           "default_model": "gpt-6.1-sol"},
+            "openai":    {"base_url": "https://api.openai.com/v1",
+                           "default_model": "gpt-6.1-terra"},
             "qwen":      {"base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                            "default_model": "qwen3.8-max"},
             "gemini":    {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",

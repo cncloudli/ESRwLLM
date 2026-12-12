@@ -275,7 +275,7 @@ def _fmt_prompt(system, user, model="phi-4"):
 | 键 | ``base_url`` | ``default_model`` |
 |---|-------------|-------------------|
 | ``deepseek`` | ``https://api.deepseek.com`` | ``deepseek-flash`` |
-| ``openai`` | ``https://api.openai.com`` | ``gpt-6.1-sol`` |
+| ``openai`` | ``https://api.openai.com/v1`` | ``gpt-6.1-terra`` |
 | ``qwen`` | ``https://dashscope-intl.aliyuncs.com/compatible-mode/v1`` | ``qwen3.8-max`` |
 | ``gemini`` | ``https://generativelanguage.googleapis.com/v1beta/openai`` | ``gemini-3.8-flash`` |
 | ``anthropic`` | ``https://api.anthropic.com`` | ``claude-opus-5-5`` |
