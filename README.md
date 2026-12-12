@@ -145,7 +145,7 @@ $env:HTTP_PROXY  = "http://127.0.0.1:7890"
 
 `download_models.py` prefers `ESRwLLM_HTTPS_PROXY` / `ESRwLLM_HTTP_PROXY`, then falls back to the standard variables above. The YAMNet hf-mirror URLs always go direct and only its official HuggingFace fallback uses the proxy; Silero, Wav2Vec2 and NLTK downloads follow the standard `HTTP(S)_PROXY` variables.
 
-> nltk ≥ 3.10.3 **refuses** every download that leaves through a proxy unless the operator declares the proxy trusted (CWE-918: the egress IP can no longer be pinned). `tools/download_models.py` sets `NLTK_ALLOW_PROXIED_URLOPEN=1` for the duration of its own download when a proxy is detected, then restores the old value — so the steps above just work. Calling `nltk.download()` yourself (e.g. in a REPL) still needs the variable exported.
+> The two NLTK tokenizer packages are fetched by `tools/download_models.py` itself (jsDelivr → ghfast.top → gh-proxy.com → ghproxy.net → official raw, the first four direct and the last one through the proxy) instead of calling `nltk.download()`. nltk ≥ 3.10.3 rejects a fetch as soon as `urllib.request.getproxies()` returns anything — and a lone `NO_PROXY` (`{'no': '127.0.0.1,...'}`, the default in many shells, IDEs and agent runtimes) already counts. Forcing `NLTK_ALLOW_PROXIED_URLOPEN=1` is not a fix either: with no real proxy configured nltk then opens a direct connection to `raw.githubusercontent.com` **without a socket timeout**, so on a network that blocks it the process hangs instead of failing. Downloading the ZIPs ourselves keeps the proxy choice, a 30 s per-mirror timeout and the mirror fallback under control.
 
 ```powershell
 # Optional project-specific override

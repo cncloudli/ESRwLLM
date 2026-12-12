@@ -117,91 +117,107 @@ def download_wav2vec2() -> bool:
         return False
 
 
-def _nltk_sees_proxy() -> bool:
-    """True when urllib (and therefore nltk) would route a request via a proxy.
+_NLTK_RAW = ("https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/"
+             "packages/tokenizers/{}.zip")
 
-    Checks the environment and, on Windows, the Internet Settings registry keys
-    -- ``getproxies()`` covers both, which matters because a machine can be
-    proxied purely by registry without any HTTP_PROXY set.
+# Direct mirrors first, the official GitHub raw URL last (through the proxy).
+# jsDelivr and the gh-proxy services are reachable from mainland China, which
+# raw.githubusercontent.com is not.
+def _nltk_sources(name: str):
+    """Ordered ``(url, use_proxy)`` candidates for one tokenizer package."""
+    raw = _NLTK_RAW.format(name)
+    return (
+        (f"https://cdn.jsdelivr.net/gh/nltk/nltk_data@gh-pages/packages/"
+         f"tokenizers/{name}.zip", False),
+        ("https://ghfast.top/" + raw, False),
+        ("https://gh-proxy.com/" + raw, False),
+        ("https://ghproxy.net/" + raw, False),
+        (raw, True),
+    )
+
+
+def _install_nltk_package(name: str, marker: str) -> bool:
+    """Download and extract one tokenizer package from the mirror chain.
+
+    ``marker`` is an archive member that must exist (e.g. ``punkt_tab/english/``)
+    so a mirror serving an error page or a truncated archive is rejected instead
+    of being extracted.
     """
-    try:
-        proxies = urllib.request.getproxies()
-    except Exception:
-        return False
-    return bool(proxies.get("https") or proxies.get("http"))
+    tokenizers_dir = NLTK_DIR / "tokenizers"
+    target = tokenizers_dir / name
+    if target.is_dir() and any(target.iterdir()):
+        print(f"[SKIP] NLTK {name} already extracted at {target}")
+        return True
+
+    zip_path = tokenizers_dir / f"{name}.zip"
+    for url, use_proxy in _nltk_sources(name):
+        host = url.split("/")[2]
+        try:
+            print(f"Downloading NLTK {name} from {host} "
+                  f"({'via proxy' if use_proxy else 'direct'}) ...")
+            _download_to(url, zip_path, proxy=use_proxy, desc=f"NLTK {name}.zip",
+                         timeout=30)
+            with zipfile.ZipFile(zip_path) as zf:
+                names = zf.namelist()
+                if marker not in names:
+                    raise RuntimeError(f"unexpected archive layout: {names[:3]}")
+                zf.extractall(tokenizers_dir)
+            missing = marker.split("/", 1)[1]
+            if not (target / missing).exists():
+                raise RuntimeError("extracted, but the expected file is missing")
+            print(f"[OK] NLTK {name} -> {target}")
+            return True
+        except Exception as e:
+            print(f"  [{host}] failed: {e}")
+            try:
+                zip_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    print(f"[ERR] NLTK {name} download failed.")
+    print(f"      Put {name}.zip into {tokenizers_dir} by hand "
+          "(packages/tokenizers/ of the nltk_data gh-pages branch).")
+    return False
 
 
 def download_nltk_data() -> bool:
-    import nltk
+    """Fetch punkt / punkt_tab into ``models/hub/nltk_data/tokenizers``.
 
+    ``nltk.download()`` is deliberately not used.  nltk >= 3.10.3 refuses a
+    fetch as soon as ``urllib.request.getproxies()`` returns a non-empty dict,
+    and a lone ``NO_PROXY`` (``{'no': '127.0.0.1,...'}``) already does that --
+    many shells, IDEs and agent runtimes set it by default.  Opting in with
+    NLTK_ALLOW_PROXIED_URLOPEN=1 is then worse than useless: no real proxy
+    exists, so nltk opens a *direct* connection to raw.githubusercontent.com
+    without any socket timeout and hangs instead of failing.  Downloading the
+    package ZIPs ourselves keeps the proxy choice, the timeout and the mirror
+    fallback under our control.
+    """
     NLTK_DIR.mkdir(parents=True, exist_ok=True)
+    tokenizers_dir = NLTK_DIR / "tokenizers"
+    tokenizers_dir.mkdir(parents=True, exist_ok=True)
 
     # Only remove archives that are actually broken.  Deleting a healthy
     # punkt.zip makes nltk report NOT_INSTALLED (its status check keys on the
     # zip, not on the extracted directory) and re-download 13 MB every run.
     for name in ("punkt.zip", "punkt_tab.zip"):
-        zp = NLTK_DIR / "tokenizers" / name
+        zp = tokenizers_dir / name
         try:
             if zp.exists() and (zp.stat().st_size == 0 or not zipfile.is_zipfile(zp)):
                 zp.unlink()
         except OSError:
             pass
 
-    # Already extracted → nothing to do.  Skipping nltk.download() also avoids
-    # fetching the package index, which is slow and noisy (nltk refuses
-    # proxied fetches) on restricted networks.
-    tokenizers_dir = NLTK_DIR / "tokenizers"
-    if (tokenizers_dir / "punkt").is_dir() and (tokenizers_dir / "punkt_tab").is_dir():
-        print(f"[SKIP] NLTK punkt/punkt_tab already extracted at {tokenizers_dir}")
-        return True
+    # punkt_tab is what WhisperX alignment actually uses; punkt is kept for
+    # older whisperx versions and is cheap.
+    ok = True
+    for name, marker in (("punkt_tab", "punkt_tab/english/"),
+                         ("punkt", "punkt/english.pickle")):
+        ok = _install_nltk_package(name, marker) and ok
 
-    print("Downloading NLTK punkt_tab ...")
-    saved_path = list(nltk.data.path)
-    proxied = _nltk_sees_proxy()
-    saved_optin = os.environ.get("NLTK_ALLOW_PROXIED_URLOPEN")
-    try:
-        # Restrict the search path to the project directory: nltk.download()
-        # calls os.path.realpath() on every entry of nltk.data.path, and a
-        # default entry on an unreachable volume (e.g. an empty E:\nltk_data
-        # card reader) raises OSError [WinError 1005] before anything has been
-        # downloaded.
-        nltk.data.path[:] = [str(NLTK_DIR)]
-        # nltk >= 3.10.3 refuses any fetch that leaves through a proxy
-        # (CWE-918) unless the operator asserts the proxy is trusted; on
-        # Windows urllib also picks up the registry proxy, so this fires even
-        # with HTTPS_PROXY unset.  Here the proxy is the user's own and the
-        # target is nltk's official index, so opt in for this download only.
-        if proxied:
-            os.environ["NLTK_ALLOW_PROXIED_URLOPEN"] = "1"
-        # raise_on_error turns nltk's silent ``return False`` into an exception
-        # that carries the real reason (without it the failure surfaces as a
-        # LookupError with an empty message and the user sees nothing).
-        nltk.download("punkt_tab", download_dir=str(NLTK_DIR), quiet=True,
-                      raise_on_error=True)
-        nltk.download("punkt", download_dir=str(NLTK_DIR), quiet=True,
-                      raise_on_error=True)
-        # punkt_tab is what WhisperX alignment actually uses; punkt is kept for
-        # older whisperx versions.  Explicit ``paths=`` keeps the check local.
-        nltk.data.find("tokenizers/punkt_tab", paths=[str(NLTK_DIR)])
-        nltk.data.find("tokenizers/punkt", paths=[str(NLTK_DIR)])
-        print("[OK] NLTK punkt_tab ready")
-        return True
-    except Exception as e:
-        reason = str(e).strip() or type(e).__name__
-        print(f"[ERR] NLTK download failed: {reason}")
-        if proxied or "proxied" in reason.lower() or "Security Violation" in reason:
-            print("      nltk refuses to download through a proxy unless it is")
-            print("      treated as trusted. Download punkt_tab manually, or run")
-            print("      with NLTK_ALLOW_PROXIED_URLOPEN=1.")
-        print("      Manual route: https://raw.githubusercontent.com/nltk/nltk_data/"
-              "gh-pages/packages/tokenizers/punkt_tab.zip")
-        return False
-    finally:
-        nltk.data.path[:] = saved_path
-        if saved_optin is None:
-            os.environ.pop("NLTK_ALLOW_PROXIED_URLOPEN", None)
-        else:
-            os.environ["NLTK_ALLOW_PROXIED_URLOPEN"] = saved_optin
+    if ok:
+        print(f"[OK] NLTK punkt/punkt_tab ready at {tokenizers_dir}")
+    return ok
 
 
 def _find_proxy():
@@ -232,7 +248,8 @@ def _openers():
     return direct, proxied
 
 
-def _download_to(url, dest: Path, sha256=None, proxy=False, desc="model"):
+def _download_to(url, dest: Path, sha256=None, proxy=False, desc="model",
+                 timeout=180):
     """Download ``url`` to ``dest``, optionally verifying sha256.
 
     The payload is written to ``dest.part`` and renamed on success, so a failed
@@ -247,7 +264,7 @@ def _download_to(url, dest: Path, sha256=None, proxy=False, desc="model"):
     tmp = dest.with_name(dest.name + ".part")
     hasher = hashlib.sha256()
     try:
-        with opener.open(req, timeout=180) as resp, open(tmp, "wb") as f:
+        with opener.open(req, timeout=timeout) as resp, open(tmp, "wb") as f:
             while True:
                 chunk = resp.read(1 << 20)  # 1 MB
                 if not chunk:

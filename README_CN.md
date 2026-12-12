@@ -145,7 +145,7 @@ $env:HTTP_PROXY  = "http://127.0.0.1:7890"
 
 `tools/download_models.py` 优先读 `ESRwLLM_HTTPS_PROXY` / `ESRwLLM_HTTP_PROXY`，没有则回落到上面的标准变量。YAMNet 的 hf-mirror 地址始终直连，只有它对应的官方 HuggingFace 回退源走代理；Silero、Wav2Vec2 与 NLTK 的下载遵循系统 `HTTP(S)_PROXY`。
 
-> nltk ≥ 3.10.3 默认**拒绝**任何经代理的下载（CWE-918，要求出口 IP 可 pin）。`tools/download_models.py` 在检测到代理时会给这次下载临时设置 `NLTK_ALLOW_PROXIED_URLOPEN=1`（下载结束即还原），所以上面配好代理后直接跑即可；如果是手工调 `nltk.download()`（例如在 Python 交互环境里），需要自己导出这个变量。
+> 两个 NLTK tokenizer 包由 `tools/download_models.py` 自己下载（jsDelivr → ghfast.top → gh-proxy.com → ghproxy.net → 官方 raw，前四个直连、最后一个走代理），不调用 `nltk.download()`。原因：nltk ≥ 3.10.3 一旦发现 `urllib.request.getproxies()` 返回非空就拒绝下载，而**只设了 `NO_PROXY`**（`{'no': '127.0.0.1,...'}`，很多 shell / IDE / agent 运行时的默认值）也算非空；反过来强制 `NLTK_ALLOW_PROXIED_URLOPEN=1` 也不是解法——没有真实代理时 nltk 会改走**直连** `raw.githubusercontent.com` 且**不设 socket 超时**，在直连被墙的机器上直接挂死而不报错。自己下载则代理可控、每个镜像 30 秒超时、可自动回退。
 
 ```powershell
 # 可选：仅覆盖项目脚本使用的代理
