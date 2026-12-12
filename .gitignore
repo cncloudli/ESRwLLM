@@ -43,3 +43,6 @@ cache/*
 Thumbs.db
 .DS_Store
 Desktop.ini
+
+# ── Local research notes (not part of the program) ────────────────────────
+timeline_edge_shortfall_research_CN.md
